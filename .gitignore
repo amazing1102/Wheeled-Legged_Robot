@@ -11,3 +11,6 @@ build/
 Thumbs.db
 *.log
 *.csv
+
+# Local private WiFi credentials (never commit)
+WifiSecrets.local.h

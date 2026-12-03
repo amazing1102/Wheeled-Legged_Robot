@@ -3,9 +3,13 @@
 const char* AP_SSID = "ZHX_Robot";
 const char* AP_PASSWORD = "12345678";
 
-// 可选：填入 2.4GHz 局域网/热点 SSID 与密码启用 AP+STA 共存无线调试
+// 可选：创建本地 WifiSecrets.local.h（已在 .gitignore 中忽略）填入 2.4GHz 局域网/热点 SSID 与密码启用 AP+STA 共存无线调试
+#if __has_include("WifiSecrets.local.h")
+#include "WifiSecrets.local.h"
+#else
 const char* STA_SSID = "";
 const char* STA_PASSWORD = "";
+#endif
 
 // AP异常停止时置位，由Web任务重建AP（WiFi掉线后自动恢复，避免必须断电重启）
 static volatile bool apRestartRequested = false;
