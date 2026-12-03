@@ -7,6 +7,7 @@
 #include "PS2X_lib.h"
 #include "Voice_Module.h"
 #include "WebConfig.h"
+#include "KalmanFilter.h"
 
 WebConfig webConfig;
 RobotConfig robotConfig;
@@ -73,6 +74,9 @@ TwoWire I2Ctwo = TwoWire(1);
 MagneticSensorI2C sensorL = MagneticSensorI2C(AS5600_I2C);
 MagneticSensorI2C sensorR = MagneticSensorI2C(AS5600_I2C);
 MPU6050 mpu6050(I2Ctwo);
+PitchKalmanFilter pitchKF;
+bool useKalmanPitch = true;
+float comp_angle_y = 0.0f;
 
 // 实际 PID 增益在 HeightMode_Params() 中按腿高模式加载
 PIDController pid_angle(0.2, 0, 0, 100000, 8);
@@ -222,6 +226,11 @@ TelemetrySnapshot getTelemetrySnapshot() {
   s.yawOut = YAW_output;
   s.angL = motorL.shaft_angle;
   s.angR = motorR.shaft_angle;
+  s.kfAngle = pitchKF.getAngle();
+  s.compAngle = comp_angle_y;
+  s.kfBias = pitchKF.getBias();
+  s.kfRScale = pitchKF.getAdaptiveScale();
+  s.kfOn = useKalmanPitch ? 1 : 0;
   s.heightMode = ZHXrob.height_mode;
   s.fallen = robotFallen ? 1 : 0;
   s.batFlag = battery_status_flag;
@@ -436,8 +445,11 @@ void setup() {
   angle_zeropoint = height_mode_params[ZHXrob.height_mode].angle_zeropoint;
   angle_zeropoint_target = angle_zeropoint;
 
-  // 重置MPU6050滤波时间戳与初始倾角（保留已校准的gyro offsets），避免initFOC耗时造成首帧倾角跳变
+  // 重置MPU6050滤波时间戳与初始倾角（保留已校准的gyro offsets），并对齐卡尔曼滤波器初值
   mpu6050.begin();
+  pitchKF.init((float)mpu6050.getAccAngleY(), 0.0f);
+  LQR_angle = pitchKF.getAngle();
+  comp_angle_y = (float)mpu6050.getAngleY();
   // 对齐开机初始轮部位移与偏航锚点，避免AS5600绝对角度初值不为0引起开机拉偏
   motorL.loopFOC();
   motorR.loopFOC();
@@ -503,7 +515,7 @@ static void stopAllAutoMotion() {
   distance_zeropoint = LQR_distance;
 }
 
-// 在线俯仰陀螺仪慢速零偏收敛：即便开机瞬间机身晃动，静止 2~3 秒后仍自动收敛到 0.0 °/s
+// 互补滤波模式下的俯仰陀螺仪慢速零偏收敛（卡尔曼模式由状态向量 bias_ 自动最优估计）
 static void UpdatePitchGyroBias(float dt) {
   float gy = (float)mpu6050.getGyroY();
   unsigned long nowMs = millis();
@@ -525,6 +537,29 @@ static void UpdatePitchGyroBias(float dt) {
   } else {
     pitchGyroStillMs = 0;
     pitchGyroStillAvg = gy;
+  }
+}
+
+// 统一俯仰姿态更新：同步运行二阶自适应卡尔曼滤波与互补滤波，支持无线无扰切换与双曲线录波对比
+static void UpdatePitchAttitude(float dt) {
+  mpu6050.update();
+  const float accAngle = (float)mpu6050.getAccAngleY();
+  const float rawGyroY = (float)mpu6050.getGyroY();
+  const float ax = mpu6050.getAccX();
+  const float ay = mpu6050.getAccY();
+  const float az = mpu6050.getAccZ();
+  const float accNormG = sqrtf(ax * ax + ay * ay + az * az);
+
+  pitchKF.update(accAngle, rawGyroY, accNormG, dt);
+  comp_angle_y = (float)mpu6050.getAngleY();
+
+  if (useKalmanPitch) {
+    LQR_angle = pitchKF.getAngle();
+    LQR_gyro = pitchKF.getRate();
+  } else {
+    LQR_angle = comp_angle_y;
+    LQR_gyro = rawGyroY;
+    UpdatePitchGyroBias(dt);
   }
 }
 
@@ -628,6 +663,8 @@ static void Telemetry_Tick() {
       s.u = LQR_u;
       s.yaw = YAW_angle_total;
       s.yawSp = YAW_angle_zero_point;
+      s.compAngle = comp_angle_y;
+      s.kfBias = pitchKF.getBias();
       webConfig.pushTelemetrySample(s);
     }
 #if ENABLE_VOFA_PLOT
@@ -656,6 +693,9 @@ static void WirelessCmd_Process() {
     }
     if (cmd.resetAnchors) {
       ResetBalanceAnchors();
+    }
+    if (cmd.kfEnable == 0 || cmd.kfEnable == 1) {
+      useKalmanPitch = (cmd.kfEnable == 1);
     }
     if (cmd.height == 0 || cmd.height == 1) {
       if (ZHXrob.height_mode != (uint8_t)cmd.height) {
@@ -713,16 +753,13 @@ void loop() {
   }
   
   if (battery_status_flag == 3 || angleMonitorMode) {  //低电状态||实时角度监控模式，关停输出
-    mpu6050.update();     // IMU数据更新
-    Voltage_Detection();
-    LQR_angle = (float)mpu6050.getAngleY();  // 实时获取角度
-    LQR_gyro = (float)mpu6050.getGyroY();
     motorL.loopFOC();
     motorR.loopFOC();
     motorL.move(0);
     motorR.move(0);
     LQR_speed = (0.5f) * (-motorL.shaft_velocity + motorR.shaft_velocity);
-    UpdatePitchGyroBias(dt);
+    UpdatePitchAttitude(dt);
+    Voltage_Detection();
     ResetBalanceAnchors();
     stopAllAutoMotion();
     activePeekDir = 0;
@@ -755,14 +792,14 @@ void loop() {
     return;
   }
   
-  mpu6050.update();     // IMU数据更新
+  UpdatePitchAttitude(dt);  // IMU采样 + 二阶自适应卡尔曼俯仰角估计
   Voltage_Detection();  // 电压检测（内部已降频到100ms，绝不阻塞OLED）
   Servo_SmoothUpdate(); // 非阻塞双腿同步平滑插值
   WirelessCmd_Process(); // 无线HTTP与平滑语音运动指令处理
   Dance_Update();        // 非阻塞语音舞蹈/夸奖撒娇动作推进
 
   // 倾倒自动保护（倾角超48°持续150ms自动卸力并呼救，扶正回±15°持续250ms自动恢复并开心道谢）
-  float tiltErr = fabsf((float)mpu6050.getAngleY() - angle_zeropoint);
+  float tiltErr = fabsf(LQR_angle - angle_zeropoint);
   unsigned long nowMs = millis();
   if (!robotFallen) {
     if (tiltErr > 48.0f) {
@@ -779,14 +816,11 @@ void loop() {
       fallDetectMs = 0;
     }
   } else {
-    LQR_angle = (float)mpu6050.getAngleY();
-    LQR_gyro = (float)mpu6050.getGyroY();
     motorL.loopFOC();
     motorR.loopFOC();
     motorL.move(0);
     motorR.move(0);
     LQR_speed = (0.5f) * (-motorL.shaft_velocity + motorR.shaft_velocity);
-    UpdatePitchGyroBias(dt);
     ResetBalanceAnchors();
     LQR_u = 0;
     YAW_output = 0;
@@ -827,7 +861,6 @@ void loop() {
   }
 
   Pseudo_LQR_Update(dt);  // LQR自平衡控制
-  UpdatePitchGyroBias(dt); // 在线俯仰陀螺仪零偏慢速收敛
   YawSteer_Update(dt);    // 融合无漂移偏航角控制
   VoiceCmd_Update();      // 语音指令更新
 
@@ -854,8 +887,6 @@ void loop() {
 void Pseudo_LQR_Update(float dt) {
   LQR_distance = (0.5f) * (-motorL.shaft_angle + motorR.shaft_angle);  //给负值是因为按照当前的电机接线，正转矩会向后转
   LQR_speed = (0.5f) * (-motorL.shaft_velocity + motorR.shaft_velocity);
-  LQR_angle = (float)mpu6050.getAngleY();
-  LQR_gyro = (float)mpu6050.getGyroY();
 
   // 当遥控信号有效时，按精确dt积分位移零点，并加±4rad防积分饱和限幅
   bool yActive = (fabsf(ZHXrob.joy_y_curr) > 0.01f);

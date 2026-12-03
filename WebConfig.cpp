@@ -1061,15 +1061,17 @@ void WebConfig::handleTelemetry() {
   if (getTelemetryCallback != nullptr) {
     snap = getTelemetryCallback();
   }
-  char buf[384];
+  char buf[512];
   snprintf(buf, sizeof(buf),
            "{\"angle\":%.2f,\"zero\":%.2f,\"trim\":%.2f,\"gyro\":%.2f,\"speed\":%.2f,"
            "\"dist\":%.2f,\"u\":%.2f,\"yaw\":%.2f,\"yawSp\":%.2f,\"yawOut\":%.2f,"
-           "\"angL\":%.2f,\"angR\":%.2f,\"height\":%u,\"fallen\":%u,\"batFlag\":%u,"
+           "\"angL\":%.2f,\"angR\":%.2f,\"kfOn\":%u,\"kfAngle\":%.2f,\"compAngle\":%.2f,"
+           "\"kfBias\":%.3f,\"kfRScale\":%.2f,\"height\":%u,\"fallen\":%u,\"batFlag\":%u,"
            "\"batAdc\":%d,\"ps2Ok\":%u,\"recActive\":%u,\"recCount\":%u,\"staIp\":\"%s\"}",
            snap.angle, snap.zero, snap.trim, snap.gyro, snap.speed,
            snap.dist, snap.u, snap.yaw, snap.yawSp, snap.yawOut,
-           snap.angL, snap.angR, snap.heightMode, snap.fallen, snap.batFlag,
+           snap.angL, snap.angR, snap.kfOn, snap.kfAngle, snap.compAngle,
+           snap.kfBias, snap.kfRScale, snap.heightMode, snap.fallen, snap.batFlag,
            snap.batAdc, snap.ps2Ok, recordActive ? 1 : 0, (unsigned)recordCount,
            WiFi.localIP().toString().c_str());
   server->send(200, "application/json", buf);
@@ -1078,6 +1080,7 @@ void WebConfig::handleTelemetry() {
 void WebConfig::handleCmd() {
   WirelessCmd cmd = {};
   cmd.height = -1;
+  cmd.kfEnable = -1;
   cmd.durMs = 500;
 
   if (server->hasArg("stop") && server->arg("stop") == "1") {
@@ -1089,6 +1092,10 @@ void WebConfig::handleCmd() {
   if (server->hasArg("height")) {
     int h = server->arg("height").toInt();
     if (h == 0 || h == 1) cmd.height = (int8_t)h;
+  }
+  if (server->hasArg("kf")) {
+    int k = server->arg("kf").toInt();
+    if (k == 0 || k == 1) cmd.kfEnable = (int8_t)k;
   }
   if (server->hasArg("y") || server->hasArg("x")) {
     cmd.hasMotion = true;
@@ -1102,10 +1109,10 @@ void WebConfig::handleCmd() {
   if (wirelessCmdCallback != nullptr) {
     wirelessCmdCallback(cmd);
   }
-  char buf[160];
+  char buf[192];
   snprintf(buf, sizeof(buf),
-           "{\"success\":true,\"y\":%.2f,\"x\":%.2f,\"dur\":%lu,\"height\":%d,\"stop\":%d}",
-           cmd.y, cmd.x, (unsigned long)cmd.durMs, (int)cmd.height, cmd.stop ? 1 : 0);
+           "{\"success\":true,\"y\":%.2f,\"x\":%.2f,\"dur\":%lu,\"height\":%d,\"kf\":%d,\"stop\":%d}",
+           cmd.y, cmd.x, (unsigned long)cmd.durMs, (int)cmd.height, (int)cmd.kfEnable, cmd.stop ? 1 : 0);
   server->send(200, "application/json", buf);
 }
 
@@ -1136,15 +1143,16 @@ void WebConfig::handleGetLog() {
   uint16_t n = recordCount;
   server->setContentLength(CONTENT_LENGTH_UNKNOWN);
   server->send(200, "text/csv", "");
-  server->sendContent("t_ms,angle,zero,gyro,speed,u,yaw,yawSp\n");
+  server->sendContent("t_ms,angle,zero,gyro,speed,u,yaw,yawSp,compAngle,kfBias\n");
 
   String chunk;
   chunk.reserve(1024);
-  char line[96];
+  char line[128];
   for (uint16_t i = 0; i < n; i++) {
     const TelemetrySample &s = recordBuf[i];
-    snprintf(line, sizeof(line), "%lu,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f\n",
-             (unsigned long)s.t_ms, s.angle, s.zero, s.gyro, s.speed, s.u, s.yaw, s.yawSp);
+    snprintf(line, sizeof(line), "%lu,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.3f\n",
+             (unsigned long)s.t_ms, s.angle, s.zero, s.gyro, s.speed, s.u, s.yaw, s.yawSp,
+             s.compAngle, s.kfBias);
     chunk += line;
     if (chunk.length() >= 850) {
       server->sendContent(chunk);

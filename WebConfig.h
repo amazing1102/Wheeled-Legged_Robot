@@ -49,6 +49,11 @@ typedef struct {
   float yawOut;
   float angL;
   float angR;
+  float kfAngle;
+  float compAngle;
+  float kfBias;
+  float kfRScale;
+  uint8_t kfOn;
   uint8_t heightMode;
   uint8_t fallen;
   uint8_t batFlag;
@@ -61,6 +66,7 @@ typedef struct {
   float x;
   uint32_t durMs;
   int8_t height;        // -1=不变, 0=低腿, 1=高腿
+  int8_t kfEnable;      // -1=不变, 0=互补滤波, 1=卡尔曼滤波
   bool hasMotion;
   bool stop;
   bool resetAnchors;
@@ -75,9 +81,11 @@ typedef struct {
   float u;
   float yaw;
   float yawSp;
+  float compAngle;
+  float kfBias;
 } TelemetrySample;
 
-#define MAX_RECORD_SAMPLES 600  // 50Hz * 12s = 600帧 (~19KB RAM)
+#define MAX_RECORD_SAMPLES 600  // 50Hz * 12s = 600帧 (~24KB RAM)
 
 class WebConfig {
 public:
