@@ -1,0 +1,13 @@
+# Build artifacts & IDE files
+build/
+*.bin
+*.elf
+*.map
+*.o
+*.d
+.vscode/
+.idea/
+*.DS_Store
+Thumbs.db
+*.log
+*.csv
