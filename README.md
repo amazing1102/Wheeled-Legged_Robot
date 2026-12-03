@@ -1,4 +1,4 @@
-# Desktop-Level Wheeled-Legged Robot (ESP32-S3)
+# Wheeled-Legged Robot (ESP32-S3)
 
 基于 **ESP32-S3 + SimpleFOC (SVPWM) + Pseudo-LQR + 无漂移融合偏航 + 18 FPS 动态 OLED 眼睛 + CI-73T2 双向离线语音** 的桌面级双轮足自平衡机器人固件。
 
